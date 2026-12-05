@@ -1,0 +1,526 @@
+openapi: 3.0.3
+info:
+  title: InstantGo API
+  version: 1.0.0
+  description: |
+    InstantGo 的网关 HTTP 接口和内部订单接口。
+    普通业务接口返回 Result，HTTP 200 时仍须检查 code。code 为 0 表示成功。
+    商品详情和下单成功响应中的 data 是 JSON 字符串，需要再次解析。
+    下单、支付、补货、接单、抢单和确认送达沿用当前实现的 GET 方法，这些操作会写入数据。
+servers:
+  - url: http://localhost:8080
+    description: 本地网关
+security:
+  - bearerAuth: []
+tags:
+  - name: 认证
+  - name: 商品
+  - name: 消费者订单
+  - name: 商家
+  - name: 骑手
+  - name: 内部订单
+  - name: 健康检查
+paths:
+  /api/v1/auth/login:
+    post:
+      tags: [认证]
+      operationId: login
+      summary: 账号密码登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              username: your-username
+              password: your-password
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          description: 账号不存在或密码不匹配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessError'
+              example:
+                code: 1002
+                message: 用户名或密码错误
+                data: null
+  /api/v1/product/info/{id}:
+    get:
+      tags: [商品]
+      operationId: getProductInfo
+      summary: 查询商品详情
+      description: 商品不存在时，业务码为 1004。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 商品 ID
+          schema:
+            type: integer
+            format: int64
+          example: 22001
+      responses:
+        '200':
+          description: 查询结果。成功时 data 为商品详情的 JSON 字符串。
+          headers:
+            X-Access-Token:
+              $ref: '#/components/headers/RefreshedToken'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StringBusinessResult'
+              examples:
+                found:
+                  value:
+                    code: 0
+                    message: success
+                    data: '{"id":22001,"name":"示例商品","description":"示例介绍","merchantId":20001,"price":12.50}'
+                notFound:
+                  value:
+                    code: 1004
+                    message: 不存在该商品
+                    data: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/order:
+    get:
+      tags: [消费者订单]
+      operationId: submitOrder
+      summary: 提交异步下单
+      x-required-roles: [CUSTOMER]
+      description: |
+        成功表示下单已受理，订单随后异步创建。建单后进入 PENDING_PAYMENT，支付期限为 15 分钟。
+        购买数量须大于零且严格小于缓存可用库存。库存校验失败为 3001，商品不存在为 1004。
+      parameters:
+        - name: product_id
+          in: query
+          required: true
+          description: 商品 ID
+          schema:
+            type: integer
+            format: int32
+          example: 22001
+        - name: quantity
+          in: query
+          required: true
+          description: 购买件数
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+          example: 2
+      responses:
+        '200':
+          description: 下单受理结果。成功时 data 为下单结果的 JSON 字符串。
+          headers:
+            X-Access-Token:
+              $ref: '#/components/headers/RefreshedToken'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StringBusinessResult'
+              examples:
+                accepted:
+                  value:
+                    code: 0
+                    message: success
+                    data: '{"orderNo":"7e044880-7dae-4ced-8f18-bd2574812816","userId":9001,"productId":22001,"quantity":2,"totalAmount":25.00}'
+                insufficientStock:
+                  value:
+                    code: 3001
+                    message: 商品库存不足
+                    data: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/order/paid/{order_no}:
+    get:
+      tags: [消费者订单]
+      operationId: payOrder
+      summary: 模拟支付
+      x-required-roles: [CUSTOMER]
+      description: |
+        仅订单本人可支付未超时的 PENDING_PAYMENT 订单。成功时进入 PAID。
+        订单不存在为 1004，归属不符为 1003，支付超时为 4002，状态冲突为 4001。
+      parameters:
+        - $ref: '#/components/parameters/OrderNo'
+      responses:
+        '200':
+          description: 支付结果。成功时 data 为订单号。
+          headers:
+            X-Access-Token:
+              $ref: '#/components/headers/RefreshedToken'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StringBusinessResult'
+              example:
+                code: 0
+                message: success
+                data: 7e044880-7dae-4ced-8f18-bd2574812816
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/merchant/product/{product_id}/available/{add_quantity}:
+    get:
+      tags: [商家]
+      operationId: replenishProduct
+      summary: 提交商品补货
+      x-required-roles: [MERCHANT]
+      description: |
+        仅商品所属商家可操作。成功表示补货事件已受理，库存随后异步更新。
+        数量无效为 1001，商品不存在为 1004，商品归属不符为 1003。
+      parameters:
+        - name: product_id
+          in: path
+          required: true
+          description: 商品 ID
+          schema:
+            type: integer
+            format: int64
+          example: 22001
+        - name: add_quantity
+          in: path
+          required: true
+          description: 补货数量
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+          example: 10
+      responses:
+        '200':
+          $ref: '#/components/responses/EmptyBusinessResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/merchant/order/confirm/{order_no}:
+    get:
+      tags: [商家]
+      operationId: acceptMerchantOrder
+      summary: 商家接单
+      x-required-roles: [MERCHANT]
+      description: |
+        所属商家接单后，订单从 PAID 进入 FULFILLING，系统异步创建配送任务。
+        查不到归属订单为 1004，当前状态不允许接单为 1003，并发确认冲突为 4001。
+      parameters:
+        - $ref: '#/components/parameters/OrderNo'
+      responses:
+        '200':
+          $ref: '#/components/responses/EmptyBusinessResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/rider/order/{order_no}:
+    get:
+      tags: [骑手]
+      operationId: claimDelivery
+      summary: 骑手抢单
+      x-required-roles: [RIDER]
+      description: |
+        领取未分配骑手的 WAITING 配送单并将其置为 DELIVERING。
+        查不到配送单或已被缓存标记为不可抢时为 1004，条件更新失败为 4001。
+      parameters:
+        - $ref: '#/components/parameters/OrderNo'
+      responses:
+        '200':
+          description: 抢单结果。成功时 data 为提示文字。
+          headers:
+            X-Access-Token:
+              $ref: '#/components/headers/RefreshedToken'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StringBusinessResult'
+              example:
+                code: 0
+                message: success
+                data: 成功抢到订单
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/rider/order/confirm/{order_no}:
+    get:
+      tags: [骑手]
+      operationId: confirmDelivery
+      summary: 骑手确认送达
+      x-required-roles: [RIDER]
+      description: |
+        当前骑手将 DELIVERING 配送单置为 DELIVERED，主订单随后异步变为 COMPLETED。
+        配送单不存在为 1004，骑手不匹配为 1003，状态冲突为 4001。
+      parameters:
+        - $ref: '#/components/parameters/OrderNo'
+      responses:
+        '200':
+          $ref: '#/components/responses/EmptyBusinessResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/inter/order/{order_no}:
+    servers:
+      - url: http://localhost:8082
+        description: 订单服务直连。网关未注册此路由。
+    get:
+      tags: [内部订单]
+      operationId: getMerchantOrderInternal
+      summary: 查询所属商家的订单
+      x-required-roles: [MERCHANT]
+      parameters:
+        - $ref: '#/components/parameters/OrderNo'
+      responses:
+        '200':
+          description: 直接返回订单对象。查不到符合归属条件的订单时，响应体为空。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/inter/order/confirm/{order_no}:
+    servers:
+      - url: http://localhost:8082
+        description: 订单服务直连。网关未注册此路由。
+    get:
+      tags: [内部订单]
+      operationId: acceptMerchantOrderInternal
+      summary: 条件确认订单并提交配送创建事件
+      x-required-roles: [MERCHANT]
+      parameters:
+        - $ref: '#/components/parameters/OrderNo'
+      responses:
+        '200':
+          description: 整数 1 表示确认成功，0 表示未找到符合商家归属与 PAID 状态的订单。
+          content:
+            application/json:
+              schema:
+                type: integer
+                format: int32
+                enum: [0, 1]
+                example: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /actuator/health:
+    get:
+      tags: [健康检查]
+      operationId: getGatewayHealth
+      summary: 查询网关健康状态
+      security: []
+      responses:
+        '200':
+          description: Actuator 健康状态响应
+          content:
+            application/vnd.spring-boot.actuator.v3+json:
+              schema:
+                $ref: '#/components/schemas/Health'
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: 网关健康状态为 DOWN 或 OUT_OF_SERVICE
+          content:
+            application/vnd.spring-boot.actuator.v3+json:
+              schema:
+                $ref: '#/components/schemas/Health'
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    RefreshedToken:
+      description: 网关可能返回的续期 JWT，客户端可以用它替换后续请求的令牌。
+      schema:
+        type: string
+  parameters:
+    OrderNo:
+      name: order_no
+      in: path
+      required: true
+      description: 下单返回的订单号
+      schema:
+        type: string
+      example: 7e044880-7dae-4ced-8f18-bd2574812816
+  responses:
+    Unauthorized:
+      description: 缺失或无效的令牌，响应体由安全过滤链决定。
+    Forbidden:
+      description: JWT 角色不满足接口权限要求。
+    EmptyBusinessResult:
+      description: 业务处理结果。成功和业务失败的 data 均为 null。
+      headers:
+        X-Access-Token:
+          $ref: '#/components/headers/RefreshedToken'
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/EmptySuccess'
+              - $ref: '#/components/schemas/BusinessError'
+          example:
+            code: 0
+            message: success
+            data: null
+  schemas:
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          description: 登录账号，必须包含非空白字符。
+        password:
+          type: string
+          format: password
+          minLength: 1
+          description: 登录密码，必须包含非空白字符。
+    LoginResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn, userId, username, role]
+      properties:
+        accessToken:
+          type: string
+          example: <JWT>
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn:
+          type: integer
+          format: int64
+          description: 令牌有效期，单位为秒。
+          example: 7200
+        userId:
+          type: integer
+          format: int64
+          example: 9001
+        username:
+          type: string
+          example: your-username
+        role:
+          type: string
+          enum: [CUSTOMER, MERCHANT, RIDER]
+    StringBusinessResult:
+      oneOf:
+        - $ref: '#/components/schemas/StringSuccess'
+        - $ref: '#/components/schemas/BusinessError'
+    StringSuccess:
+      type: object
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+          example: success
+        data:
+          type: string
+          description: 具体格式见接口响应示例。
+    EmptySuccess:
+      type: object
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+          example: success
+        data:
+          type: string
+          nullable: true
+          enum: [null]
+    BusinessError:
+      type: object
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          minimum: 1
+          description: 非零业务错误码。
+        message:
+          type: string
+        data:
+          type: string
+          nullable: true
+          enum: [null]
+    Order:
+      type: object
+      properties:
+        orderNo:
+          type: string
+        userId:
+          type: integer
+          format: int64
+        productId:
+          type: integer
+          format: int64
+        quantity:
+          type: integer
+          format: int32
+        status:
+          type: string
+          example: PENDING_PAYMENT
+        totalAmount:
+          type: number
+          example: 25.00
+        payDeadlineAt:
+          type: string
+          nullable: true
+          description: ISO 本地日期时间，业务按 UTC 解释。
+          example: '2026-12-05T04:15:00'
+        createdAt:
+          type: string
+          description: ISO 本地日期时间，业务按 UTC 解释。
+          example: '2026-12-05T04:00:00'
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          example: UP
+      additionalProperties: true
+x-kafka:
+  event-id-header: instantgo-event-id
+  payload-format: application/json
+  topics:
+    order.create:
+      key: orderNo
+      payload-fields: [orderNo, userId, productId, quantity, totalAmount]
+      consumer: instant-order
+    merchant.add:
+      key: productId
+      payload-fields: [productId, quantity]
+      consumer: instant-order
+    delivery.create:
+      key: orderNo
+      payload-fields: [orderNo, userId]
+      consumer: instant-delivery
+    delivery.completed:
+      key: orderNo
+      payload-fields: [orderNo]
+      consumer: instant-order
