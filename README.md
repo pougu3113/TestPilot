@@ -2,6 +2,8 @@
 
 TestPilot 根据 OpenAPI 契约和自然语言需求生成接口测试计划。先预览计划，再提交执行。Planner 使用当前配置的 Spring AI 模型，执行和断言由 Java 完成。
 
+查看 [项目实现说明](docs/implementation.md)，了解规划、RAG、执行器、SSE 和检查点如何协作。
+
 ## 运行
 
 需要 JDK 21、Maven 和 Node.js 22.12 或更新版本。先启动被测服务，然后打开两个 PowerShell 窗口。
