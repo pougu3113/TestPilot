@@ -10,8 +10,8 @@ import com.testpilot.dto.TestRunReport.Outcome;
 import com.testpilot.agent.ExecutorAgent;
 import com.testpilot.engine.HttpExecutor;
 import com.testpilot.engine.TaskContext;
-import com.testpilot.planner.PlanValidator.PreparedCase;
-import com.testpilot.planner.PlanValidator.ExecutionInput;
+import com.testpilot.engine.PreparedCase;
+import com.testpilot.engine.PreparedCase.ExecutionInput;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -46,9 +46,11 @@ public class ApiExecutionTools {
         ExecutionInput input;
         try {
             input = prepared.resolve(context);
-        } catch (IllegalArgumentException | tools.jackson.core.JacksonException error) {
+        } catch (RuntimeException error) {
             return new CaseResult(testCase.caseId(), testCase.caseName(), testCase.operationId(), Outcome.ERROR,
-                    null, null, List.of(new Check("request", "Bindings", false, "变量绑定或业务规则条件不满足")),
+                    null, null, List.of(new Check("request", "Request", false,
+                            error instanceof IllegalArgumentException && error.getMessage() != null
+                                    ? error.getMessage() : "请求或断言无法解析")),
                     "REQUEST_RESOLUTION");
         }
         var requestEvidence = ExchangeEvidence.request(input.request(), input.body());
@@ -58,7 +60,7 @@ public class ApiExecutionTools {
             responseEvidence = ExchangeEvidence.response(response);
             status = response.statusCode();
             duration = response.durationMs();
-            checks.addAll(prepared.contract().evaluate(response));
+            checks.addAll(input.contract().evaluate(response));
             boolean assertionError = false;
             for (var rule : input.rules()) {
                 var report = assertionEngine.assertAll(response, rule.assertions());

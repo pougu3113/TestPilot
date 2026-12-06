@@ -40,7 +40,7 @@ public final class RequestBindings {
                 throw new IllegalArgumentException("变量来源必须是 dependsOn 中的直接前置用例");
             }
             var producer = earlier.get(binding.fromCase());
-            var export = producer.exports() == null ? null : producer.exports().get(binding.variable());
+            var export = producer == null || producer.exports() == null ? null : producer.exports().get(binding.variable());
             boolean bearer = binding.destination() == TestCase.Destination.BEARER;
             if (export == null || bearer != export.secret()) {
                 throw new IllegalArgumentException("变量不存在，或变量类型与 Bearer 目标不匹配");

@@ -5,7 +5,7 @@ import com.testpilot.dto.TestPlan;
 import com.testpilot.dto.TestRunReport.CaseResult;
 import com.testpilot.dto.TestRunReport.Outcome;
 import com.testpilot.engine.TaskContext;
-import com.testpilot.planner.PlanValidator.PreparedCase;
+import com.testpilot.engine.PreparedCase;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
@@ -136,7 +136,8 @@ public class TestWorkflow {
                 continue;
             }
             for (var binding : pending.testCase().bindings()) {
-                if (passed.contains(binding.fromCase()) && !context.contains(binding.fromCase(), binding.variable())) {
+                if (binding != null && passed.contains(binding.fromCase())
+                        && !context.contains(binding.fromCase(), binding.variable())) {
                     throw new RunCheckpoint.Conflict("前置响应变量已过期，无法恢复此运行");
                 }
             }

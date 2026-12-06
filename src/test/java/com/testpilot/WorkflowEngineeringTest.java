@@ -9,7 +9,6 @@ import com.testpilot.dto.TestPlan;
 import com.testpilot.engine.HttpExecutor;
 import com.testpilot.engine.RequestResolver;
 import com.testpilot.openapi.OpenApiParser;
-import com.testpilot.planner.PlanValidator;
 import com.testpilot.planner.Replanner;
 import com.testpilot.planner.TestPlanner;
 import com.testpilot.planner.TestingSkill;
@@ -123,15 +122,16 @@ class WorkflowEngineeringTest {
     }
 
     @Test
-    void rejectsSecretBindingsToQueryAndUnknownDependenciesDuringValidation() {
+    void rejectsSecretBindingsToQueryWhenResolvingTheCase() {
         var api = new OpenApiParser().registry(DOCUMENT);
         var source = plan().testCases().getFirst();
         var tested = plan().testCases().getLast();
         var invalid = new TestCase(tested.caseId(), tested.caseName(), tested.operationId(), tested.request(),
                 null, "200", tested.dependsOn(), null, List.of(
                         new TestCase.Binding("A", "token", TestCase.Destination.QUERY, "x")));
-        assertThrows(IllegalArgumentException.class, () -> validator().prepare(api,
-                new TestPlan("invalid", List.of(source, invalid)), Set.of("signIn", "getItem")));
+        var cases = validator().prepare(api, new TestPlan("invalid", List.of(source, invalid)), Set.of("signIn", "getItem"));
+        assertThrows(IllegalArgumentException.class,
+                () -> cases.getLast().resolve(new com.testpilot.engine.TaskContext()));
     }
 
     private TestPlan plan() {
@@ -145,8 +145,8 @@ class WorkflowEngineeringTest {
         return new TestPlan("fixture workflow", List.of(source, consumer));
     }
 
-    private PlanValidator validator() {
-        return new PlanValidator(new RequestResolver("http://localhost:8080", "POST /session, GET /items/{id}", ""));
+    private RequestResolver validator() {
+        return new RequestResolver("http://localhost:8080", "POST /session, GET /items/{id}", "");
     }
 
     private TestWorkflow graph(HttpExecutor http, CheckpointStore store) {

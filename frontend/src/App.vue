@@ -7,8 +7,8 @@ import { knowledgeRequest } from './knowledge'
 
 const {
   projects, project, projectId, inspection, inspectBusy, connected, history, historyBusy, run, plan, planInput,
-  trace, busy, failure, requirement, scope, skill, selectedCase, currentCase, allowed, status, runDrafts,
-  inspect, selectProject, storeProject, refreshHistory, generate, execute, openRun, canReplay,
+  trace, busy, failure, requirement, scope, skill, selectedCase, currentCase, allowed, scopedOperations, status, runDrafts,
+  inspect, selectProject, storeProject, saveProjectScope, refreshHistory, generate, execute, openRun, canReplay,
 } = useWorkspace()
 
 const views = [
@@ -22,6 +22,8 @@ const resolvePage = () => views.some(item => item.id === location.hash.slice(1))
 const page = ref(resolvePage())
 const active = computed(() => views.find(item => item.id === page.value))
 const modal = ref(false)
+const scopeModal = ref(false)
+const scopeDraft = ref([])
 const saving = ref(false)
 const documentInput = ref(null)
 const knowledgeInput = ref(null)
@@ -35,7 +37,7 @@ const logBox = ref(null)
 const maxSteps = ref(null)
 const fileText = computed(() => inspection.value?.title || project.value.name)
 const stats = computed(() => [
-  { label: '可测试接口', value: inspection.value ? allowed.value.length : '—', icon: Files, detail: '当前项目授权路由', tone: 'mint' },
+  { label: '可测试接口', value: inspection.value ? scopedOperations.value.length : '—', icon: Files, detail: '当前项目接口范围', tone: 'mint' },
   { label: '计划用例', value: plan.value?.testCases?.length ?? '—', icon: Tickets, detail: '当前审阅计划', tone: 'violet' },
   { label: '已接收响应', value: run.value?.evaluation?.requestsWithResponse ?? '—', icon: CircleCheck, detail: '最近查看的运行', tone: 'blue' },
 ])
@@ -62,6 +64,16 @@ function edit(newProject) {
   form.value = newProject ? { name: '', filename: '', openApi: null, targetBaseUrl: inspection.value?.targetBaseUrl || '' }
     : { ...project.value, targetBaseUrl: inspection.value?.targetBaseUrl || project.value.targetBaseUrl || '' }
   modal.value = true
+}
+
+function editScope() {
+  scopeDraft.value = scopedOperations.value.map(item => item.operationId)
+  scopeModal.value = true
+}
+
+function applyScope() {
+  saveProjectScope(scopeDraft.value)
+  scopeModal.value = false
 }
 
 async function chooseOpenApi(event) {
@@ -198,8 +210,8 @@ function replay(id, resume = false) {
                     </el-select>
                   </el-form-item>
                   <el-form-item label="接口范围">
-                    <el-select v-model="scope" multiple collapse-tags filterable :disabled="Boolean(busy)" placeholder="全部授权接口">
-                      <el-option v-for="operation in allowed" :key="operation.operationId" :value="operation.operationId" :label="operation.operationId" />
+                    <el-select v-model="scope" multiple collapse-tags filterable :disabled="Boolean(busy)" placeholder="项目范围内全部接口">
+                      <el-option v-for="operation in scopedOperations" :key="operation.operationId" :value="operation.operationId" :label="operation.operationId" />
                     </el-select>
                   </el-form-item>
                 </div>
@@ -208,7 +220,7 @@ function replay(id, resume = false) {
                 <div class="form-footer">
                   <span><el-icon><Monitor /></el-icon>{{ inspection?.targetBaseUrl || '未连接测试服务' }}</span>
                   <el-button native-type="submit" type="primary" :icon="SwitchButton" :loading="busy === 'planning'"
-                    :disabled="Boolean(busy) || !requirement.trim() || !allowed.length">生成测试计划</el-button>
+                    :disabled="Boolean(busy) || !requirement.trim() || !scopedOperations.length">生成测试计划</el-button>
                 </div>
               </el-form>
             </section>
@@ -234,13 +246,13 @@ function replay(id, resume = false) {
         <template v-else-if="page === 'projects'">
           <section class="panel content-panel">
             <div class="section-head"><div><h2>{{ project.name }}</h2><p>{{ fileText }} · {{ inspection ? 'OpenAPI ' + inspection.openApiVersion : project.filename }}</p></div>
-              <el-button :disabled="Boolean(busy)" @click="edit(false)">配置项目</el-button></div>
-            <dl class="project-meta"><div><dt>接口文档</dt><dd>{{ project.filename }}</dd></div><div><dt>目标服务</dt><dd class="mono">{{ inspection?.targetBaseUrl || project.targetBaseUrl || '—' }}</dd></div><div><dt>可测试接口</dt><dd>{{ allowed.length }} / {{ inspection?.operations.length || 0 }}</dd></div></dl>
+              <div class="inline-actions"><el-button :disabled="Boolean(busy) || !inspection" @click="editScope">编辑接口范围</el-button><el-button :disabled="Boolean(busy)" @click="edit(false)">配置项目</el-button></div></div>
+            <dl class="project-meta"><div><dt>接口文档</dt><dd>{{ project.filename }}</dd></div><div><dt>目标服务</dt><dd class="mono">{{ inspection?.targetBaseUrl || project.targetBaseUrl || '—' }}</dd></div><div><dt>已选 / 已授权</dt><dd>{{ scopedOperations.length }} / {{ allowed.length }}</dd></div></dl>
             <el-table :data="inspection?.operations || []" v-loading="inspectBusy" empty-text="暂无接口，检查后端连接或导入契约">
               <el-table-column label="方法" width="104"><template #default="{row}"><el-tag :type="routeTone(row.method)" effect="plain">{{ row.method }}</el-tag></template></el-table-column>
               <el-table-column prop="path" label="接口路径" min-width="220" show-overflow-tooltip />
               <el-table-column prop="operationId" label="操作标识" min-width="150" />
-              <el-table-column label="执行权限" width="126"><template #default="{row}">{{ row.allowed ? '已授权' : '未授权' }}</template></el-table-column>
+              <el-table-column label="接口范围" width="126"><template #default="{row}">{{ !row.allowed ? '未授权' : scopedOperations.some(item => item.operationId === row.operationId) ? '已选中' : '未选中' }}</template></el-table-column>
             </el-table>
           </section>
           <section class="panel content-panel">
@@ -248,7 +260,7 @@ function replay(id, resume = false) {
               <div class="inline-actions"><el-select v-model="uploadKind" aria-label="资料类型"><el-option label="业务资料" value="business" /><el-option label="响应文档" value="response" /></el-select>
                 <el-button :icon="UploadFilled" type="primary" :disabled="!ragEnabled || Boolean(busy)" :loading="docsBusy" @click="knowledgeInput.click()">上传资料</el-button></div></div>
             <input ref="knowledgeInput" hidden type="file" multiple accept=".pdf,.md,.txt,.json" @change="uploadKnowledge">
-            <el-alert v-if="!ragEnabled" :title="docError || '知识库尚未启用。配置 PostgreSQL、pgvector 和 DashScope Embedding 后即可上传。'" type="info" :closable="false" />
+            <el-alert v-if="!ragEnabled" :title="docError || '当前后端未启用知识库，请使用项目的 RAG 启动脚本并刷新页面。'" type="info" :closable="false" />
             <el-table :data="docs" empty-text="还没有索引资料">
               <el-table-column prop="name" label="文件名" min-width="190" />
               <el-table-column label="类型" width="118"><template #default="{row}">{{ row.kind === 'response' ? '响应文档' : '业务资料' }}</template></el-table-column>
@@ -330,6 +342,16 @@ function replay(id, resume = false) {
       </main>
     </div>
 
+    <el-dialog v-model="scopeModal" title="编辑项目接口范围" width="min(92vw, 620px)">
+      <el-select v-model="scopeDraft" multiple filterable clearable placeholder="选择项目可用的接口" aria-label="项目接口范围">
+        <el-option v-for="item in allowed" :key="item.operationId" :value="item.operationId"
+          :label="item.method + ' ' + item.path + ' · ' + item.operationId" />
+      </el-select>
+      <template #footer>
+        <el-button @click="scopeDraft = allowed.map(item => item.operationId)">全选</el-button>
+        <el-button type="primary" @click="applyScope">保存范围</el-button>
+      </template>
+    </el-dialog>
     <el-dialog v-model="modal" :title="form.id ? '配置项目' : '新建项目'" width="min(92vw, 520px)">
       <el-form label-position="top" @submit.prevent="acceptProject">
         <el-form-item label="项目名称"><el-input v-model="form.name" maxlength="80" /></el-form-item>

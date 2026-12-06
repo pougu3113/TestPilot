@@ -6,7 +6,6 @@ import com.testpilot.engine.RequestResolver;
 import com.testpilot.openapi.ApiDefinition;
 import com.testpilot.openapi.ApiRegistry;
 import com.testpilot.openapi.OpenApiParser;
-import com.testpilot.planner.PlanValidator;
 import com.testpilot.planner.Replanner;
 import com.testpilot.planner.TestPlanner;
 import com.testpilot.planner.TestingSkill;
@@ -43,20 +42,18 @@ import java.util.function.Consumer;
 public class OpenApiTestController {
     private final OpenApiParser parser;
     private final TestPlanner planner;
-    private final PlanValidator validator;
     private final TestWorkflow workflow;
     private final CheckpointStore checkpoints;
     private final Replanner replanner;
     private final RequestResolver resolver;
     private final String bundledDocument;
 
-    public OpenApiTestController(OpenApiParser parser, TestPlanner planner, PlanValidator validator,
+    public OpenApiTestController(OpenApiParser parser, TestPlanner planner,
                                  TestWorkflow workflow, CheckpointStore checkpoints, Replanner replanner,
                                  RequestResolver resolver,
                                  @Value("classpath:openapi.yaml") Resource bundledDocument) throws IOException {
         this.parser = parser;
         this.planner = planner;
-        this.validator = validator;
         this.workflow = workflow;
         this.checkpoints = checkpoints;
         this.replanner = replanner;
@@ -80,11 +77,11 @@ public class OpenApiTestController {
         }
         try {
             TestPlan plan = planner.plan(apis, operations, input.requirement(), input.skill(), null, input.projectId(), progress);
-            return validateDraft(apis, operations, plan);
+            return plan;
         } catch (org.springframework.ai.retry.NonTransientAiException error) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "百炼拒绝了 Planner 的模型请求", error);
         } catch (RuntimeException error) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "生成测试计划失败或计划未通过校验", error);
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "生成测试计划失败", error);
         }
     }
 
@@ -103,7 +100,10 @@ public class OpenApiTestController {
         String document = document(input.openApi());
         ApiRegistry apis = parser.registry(document);
         var target = resolver.target(input.targetBaseUrl());
-        var prepared = validator.prepare(apis, input.plan(), ids(operations(apis, null)), target);
+        var selected = input.operationIds() == null
+                ? ids(apis.listApis().stream().filter(resolver::isAllowed).toList())
+                : input.operationIds().stream().filter(java.util.Objects::nonNull).collect(Collectors.toUnmodifiableSet());
+        var prepared = resolver.prepare(apis, input.plan(), selected, target);
         String identity = target.equals(resolver.target(null)) ? document : document + "\n" + target;
         return workflow.run(identity, input.plan(), prepared, input.resumeId(), input.maxSteps(), progress);
     }
@@ -119,7 +119,7 @@ public class OpenApiTestController {
     @PostMapping(value = "/runs/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter runStream(@RequestBody RunInput input) {
         return WorkflowStream.start(stream -> {
-            stream.send("stage", Map.of("stage", "VALIDATING", "message", "校验测试计划与目标路由"));
+            stream.send("stage", Map.of("stage", "PREPARING", "message", "准备逐条执行测试用例"));
             var result = run(input, checkpoint -> stream.send("checkpoint", checkpoint));
             stream.send("done", result);
         });
@@ -154,7 +154,6 @@ public class OpenApiTestController {
     public TestPlan replan(@PathVariable UUID id, @RequestBody ReplanInput input) {
         String document = document(input.openApi());
         ApiRegistry apis = parser.registry(document);
-        validator.prepare(apis, input.plan(), ids(operations(apis, null)));
         var checkpoint = workflow.verified(id, document, input.plan());
         var operationIds = input.plan().testCases().stream().map(testCase -> testCase.operationId()).distinct().toList();
         var scope = operations(apis, operationIds);
@@ -166,22 +165,7 @@ public class OpenApiTestController {
         } catch (RuntimeException error) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "模型未能生成修订计划", error);
         }
-        try {
-            return validateDraft(apis, scope, revision);
-        } catch (RuntimeException error) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "修订计划未通过校验", error);
-        }
-    }
-
-    private TestPlan validateDraft(ApiRegistry apis, List<ApiDefinition> operations, TestPlan plan) {
-        if (plan != null && plan.taskName() != null && !plan.taskName().isBlank()
-                && plan.testCases() != null && plan.testCases().isEmpty()
-                && plan.warnings() != null && plan.warnings().stream().anyMatch(warning ->
-                        warning != null && !warning.isBlank())) {
-            return plan;
-        }
-        validator.prepare(apis, plan, ids(operations));
-        return plan;
+        return revision;
     }
 
     private ApiRegistry registry(String document) {
@@ -233,9 +217,10 @@ public class OpenApiTestController {
     }
 
     public record ExecuteInput(String openApi, TestPlan plan) {}
-    public record RunInput(String openApi, TestPlan plan, UUID resumeId, Integer maxSteps, String targetBaseUrl) {
+    public record RunInput(String openApi, TestPlan plan, UUID resumeId, Integer maxSteps,
+                           String targetBaseUrl, List<String> operationIds) {
         public RunInput(String openApi, TestPlan plan, UUID resumeId, Integer maxSteps) {
-            this(openApi, plan, resumeId, maxSteps, null);
+            this(openApi, plan, resumeId, maxSteps, null, null);
         }
     }
     public record ReplanInput(String openApi, TestPlan plan, String requirement, TestingSkill skill) {}

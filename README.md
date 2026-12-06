@@ -23,9 +23,13 @@ npm.cmd run dev
 
 打开 `http://127.0.0.1:5173`。Vite 将 REST 和 SSE 请求代理到 `http://127.0.0.1:8088`。后端端口变更时，在启动前端的终端设置 `TESTPILOT_BACKEND`。
 
-默认测试目标为 `http://localhost:8080`，许可路由为 `GET /actuator/health`。在 `testpilot.target.base-url` 设置默认目标，在 `testpilot.target.allowed-routes` 以逗号分隔配置许可的 HTTP 方法与 OpenAPI 路径模板。额外目标可经 `TESTPILOT_ADDITIONAL_TARGETS` 配置，以逗号分隔，配置后可在项目管理页选用。目标服务和路径模板应指向你有权操作的测试环境。
+默认测试目标为 `http://localhost:8080`。在「项目管理 → 编辑接口范围」保存项目的接口范围，在 Agent 工作台可继续缩小本次任务的范围。可选接口由 OpenAPI 与 `testpilot.target.allowed-routes` 共同决定。额外目标可经 `TESTPILOT_ADDITIONAL_TARGETS` 配置，以逗号分隔。
 
 ## 启用 RAG 知识库
+
+当前机器已安装 WSL 用户级 PostgreSQL + pgvector。设置 `AI_DASHSCOPE_API_KEY` 后，在项目根目录运行 `./scripts/start-backend-with-rag.ps1`。脚本会启动 WSL 内的本地数据库并把运行时连接参数传给 Spring Boot，数据库地址为 `127.0.0.1:15432`。
+
+当前机器的项目根目录还包含 Git 忽略的 `testpilot.local.properties`。使用 IntelliJ 启动时，工作目录设为项目根目录，Spring Boot 会读取该文件。WSL 重启后，在项目根目录运行 `wsl.exe -d Ubuntu -- bash scripts/start-local-vector-db.sh` 启动数据库，再启动 IntelliJ 中的后端。
 
 知识库默认关闭。已有 PostgreSQL 时，请在 TestPilot 的数据库中安装 pgvector 扩展，并为数据库用户授予创建项目表的权限。也可用 Docker 启动本地 pgvector 数据库：
 

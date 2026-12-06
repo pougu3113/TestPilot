@@ -10,7 +10,6 @@ import com.testpilot.dto.TestRunReport.Outcome;
 import com.testpilot.engine.HttpExecutor;
 import com.testpilot.engine.RequestResolver;
 import com.testpilot.openapi.OpenApiParser;
-import com.testpilot.planner.PlanValidator;
 import com.testpilot.planner.Replanner;
 import com.testpilot.planner.TestPlanner;
 import com.testpilot.tools.ApiExecutionTools;
@@ -49,7 +48,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties = "spring.ai.dashscope.api-key=local-test-placeholder")
+@SpringBootTest(properties = {
+        "spring.ai.dashscope.api-key=local-test-placeholder",
+        "testpilot.knowledge.enabled=false",
+        "testpilot.target.allowed-routes=GET /actuator/health"
+})
 class OpenApiWorkflowTest {
     @TempDir
     Path checkpointDirectory;
@@ -195,20 +198,24 @@ class OpenApiWorkflowTest {
     }
 
     @Test
-    void rejectsEntirePlanWhenAnyRequestOrRuleIsInvalid() {
+    void reportsInvalidCasesWithoutRejectingThePlan() throws Exception {
         var apis = new OpenApiParser().registry(SPEC);
-        var validator = new PlanValidator(resolver(8080));
+        var validator = resolver(8080);
         var invalidRule = new TestCase("bad", "Rule mismatch", "createWidget",
                 new ApiRequest("createWidget", Map.of("id", "known"), null, null, "{\"name\":\"example\"}"),
                 List.of("EMPTY_NAME"), "400", null);
-        assertThrows(IllegalArgumentException.class, () -> validator.prepare(apis,
-                new TestPlan("Widget", List.of(get("A", "known", List.of()), invalidRule)), ids()));
-        assertThrows(IllegalArgumentException.class, () -> validator.prepare(apis,
-                new TestPlan("Widget", List.of(get("A", "..", List.of()))), ids()));
+        var cases = validator.prepare(apis, new TestPlan("Widget", List.of(
+                get("A", "known", List.of()), invalidRule, get("B", "..", List.of()),
+                get("C", "known", List.of("absent")))), ids());
+        var http = mock(HttpExecutor.class);
+        when(http.execute(any())).thenReturn(new com.testpilot.dto.HttpResult(
+                200, "{\"name\":\"ok\"}", 1, "application/json"));
+        var results = new ApiExecutionTools(http, new AssertionEngine()).execute("Widget", cases).cases();
+        assertEquals(List.of("PASS", "ERROR", "ERROR", "SKIPPED"),
+                results.stream().map(result -> result.outcome().name()).toList());
+        verify(http).execute(any());
         assertThrows(IllegalArgumentException.class, () -> new OpenApiParser().registry(
                 SPEC.replace("#/components/responses/Widget", "https://unused.invalid/schema.json")));
-        assertThrows(IllegalArgumentException.class, () -> validator.prepare(apis,
-                new TestPlan("Widget", List.of(get("A", "known", List.of("B")))), ids()));
     }
 
     @Test
@@ -245,7 +252,7 @@ class OpenApiWorkflowTest {
         assertEquals("/actuator/health", registry.getApi("getGatewayHealth").path());
 
         var apis = parser.registry(SPEC.replace("3.0.3", "3.1.0"));
-        var prepared = new PlanValidator(resolver(8080)).prepare(apis,
+        var prepared = resolver(8080).prepare(apis,
                 new TestPlan("Widget", List.of(get("A", "known", List.of()))), ids());
         var http = mock(HttpExecutor.class);
         when(http.execute(any())).thenReturn(new com.testpilot.dto.HttpResult(
@@ -260,7 +267,7 @@ class OpenApiWorkflowTest {
         var checkpoints = new CheckpointStore(checkpointDirectory.toString());
         var agent = new ExecutorAgent(new ApiExecutionTools(new HttpExecutor(), new AssertionEngine()));
         var controller = new OpenApiTestController(new OpenApiParser(), planner,
-                new PlanValidator(resolver), new TestWorkflow(agent, checkpoints), checkpoints,
+                new TestWorkflow(agent, checkpoints), checkpoints,
                 new Replanner(planner), resolver,
                 new ClassPathResource("openapi.yaml"));
         return MockMvcBuilders.standaloneSetup(controller).build();
@@ -282,7 +289,8 @@ class OpenApiWorkflowTest {
 
     private static TestCase negative(String id) {
         return new TestCase(id, "Empty widget name", "createWidget",
-                new ApiRequest("createWidget", Map.of("id", "known"), null, null, "{\"name\":\"\"}"),
+                new ApiRequest("createWidget", Map.of("id", "known"), null,
+                        Map.of("Content-Type", "text/plain"), "{\"name\":\"\"}"),
                 List.of("EMPTY_NAME"), "400", null);
     }
 }

@@ -112,53 +112,6 @@ public class TestPlanner {
                         并在 knowledgeIds 标注实际引用的 K 编号，可调用 read_knowledge_reference 查阅片段。
                         若规则需要额外接口、并发能力或测试数据而当前没有，请写入 warnings。
                         响应示例和业务资料不能代替可执行的 OpenAPI 状态声明、Schema 或 x-test-rules。
-                        
-                        【expectedResponse 生成规则】
-                        
-                        1. expectedResponse 必须是当前接口 responses 中
-                           显式声明的响应状态码或状态范围。
-                        
-                        2. 必须从 responses 的键中选择，不允许自行推测、
-                           扩展或概括状态码。
-                        
-                        3. 如果接口声明的是 "200"，必须输出 "200"，
-                           不允许输出 "2XX"。
-                        
-                        4. 只有接口文档显式声明 "2XX" 时，
-                           才允许输出 "2XX"。
-                        
-                        5. expectedResponse 表示 HTTP 状态码，
-                           不代表响应体中的业务状态码 code。
-                        
-                        6. 如果某种测试场景没有明确的预期响应契约，
-                           不允许编造预期响应，应标记为需要补充规则。
-                        
-                        7. 生成测试计划之前，逐个检查 operationId
-                           和 expectedResponse 是否与接口文档一致。
-                           
-                        【HTTP Header 生成约束】
-                        
-                        1. headers 字段仅允许包含当前接口文档中
-                           parameters 显式声明的 in: header 参数。
-                        
-                        2. 不允许主动生成以下请求头：
-                           - Accept
-                           - Content-Type
-                           - Authorization
-                           - Host
-                           - Content-Length
-                           - Connection
-                           - Transfer-Encoding
-                           - Cookie
-                        
-                        3. Accept 和 Content-Type 由系统根据
-                           OpenAPI 的 content 定义自动设置。
-                        
-                        4. Authorization 由系统凭据管理模块自动注入，
-                           不允许直接生成或填写 Token。
-                        
-                        5. 如果接口没有声明自定义 Header 参数，
-                           headers 必须返回空对象 {}。
                         """.concat(skill == null ? "" : "\n规划技能：" + skill.guidance())
                         .concat(reflection == null ? "" : """
                                 根据失败分类生成供人工审阅的新计划。保留原测试目标和断言依据。

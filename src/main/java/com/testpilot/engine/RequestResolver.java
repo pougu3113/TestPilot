@@ -1,6 +1,10 @@
 package com.testpilot.engine;
 
+import com.testpilot.assertion.BusinessRuleRegistry;
+import com.testpilot.assertion.ContractAssertionCompiler;
 import com.testpilot.dto.ApiRequest;
+import com.testpilot.dto.TestCase;
+import com.testpilot.dto.TestPlan;
 import com.testpilot.openapi.ApiDefinition;
 import com.testpilot.openapi.ApiRegistry;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,7 +17,9 @@ import java.net.URI;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -104,6 +110,9 @@ public class RequestResolver {
         var path = map(request.pathParams());
         var query = map(request.queryParams());
         var headers = map(request.headers());
+        if (!headers.isEmpty()) {
+            headers.keySet().removeIf(name -> "Content-Type".equalsIgnoreCase(name) || "Accept".equalsIgnoreCase(name));
+        }
         if (request.body() != null && request.body().length() > 65_536) {
             throw new IllegalArgumentException("JSON 请求体超过大小上限");
         }
@@ -211,4 +220,28 @@ public class RequestResolver {
         }
         return false;
     }
+
+    public List<PreparedCase> prepare(ApiRegistry apis, TestPlan plan, Set<String> selectedOperations) {
+        return prepare(apis, plan, selectedOperations, target(null));
+    }
+
+    public List<PreparedCase> prepare(ApiRegistry apis, TestPlan plan, Set<String> selectedOperations, URI target) {
+        if (plan == null || plan.testCases() == null || plan.testCases().size() > 20) {
+            throw new IllegalArgumentException("请提供测试用例列表，每次最多执行 20 条");
+        }
+        var rules = new BusinessRuleRegistry(apis);
+        var contracts = new ContractAssertionCompiler(apis);
+        var earlier = new HashMap<String, TestCase>();
+        var prepared = new ArrayList<PreparedCase>();
+        for (TestCase item : plan.testCases()) {
+            TestCase testCase = item == null ? new TestCase(null, "空用例", null, null, null, null, null) : item;
+            prepared.add(new PreparedCase(testCase, apis, this, rules, contracts, target, selectedOperations,
+                    Map.copyOf(earlier)));
+            if (testCase.caseId() != null && !testCase.caseId().isBlank()) {
+                earlier.putIfAbsent(testCase.caseId(), testCase);
+            }
+        }
+        return List.copyOf(prepared);
+    }
+
 }

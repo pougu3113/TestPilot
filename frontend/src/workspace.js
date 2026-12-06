@@ -36,6 +36,8 @@ export function useWorkspace() {
   const selectedCase = ref('')
   const currentCase = computed(() => run.value?.results.find(item => item.caseId === selectedCase.value) || run.value?.results[0])
   const allowed = computed(() => inspection.value?.operations.filter(item => item.allowed) || [])
+  const scopedOperations = computed(() => allowed.value.filter(operation =>
+    !Array.isArray(project.value.operationIds) || project.value.operationIds.includes(operation.operationId)))
   let inspectionVersion = 0
 
   const status = {
@@ -57,7 +59,7 @@ export function useWorkspace() {
       if (version !== inspectionVersion) return
       inspection.value = result
       connected.value = true
-      scope.value = scope.value.filter(id => result.operations.some(operation => operation.allowed && operation.operationId === id))
+      scope.value = scope.value.filter(id => scopedOperations.value.some(operation => operation.operationId === id))
     } catch (error) {
       if (version !== inspectionVersion) return
       inspection.value = null
@@ -98,6 +100,16 @@ export function useWorkspace() {
     ElMessage.success('项目已保存')
   }
 
+  function saveProjectScope(operationIds) {
+    const next = { ...project.value, operationIds: [...operationIds] }
+    projects.value = projects.value.map(item => item.id === next.id ? next : item)
+    save(projectKey, projects.value)
+    scope.value = []
+    plan.value = null
+    planInput.value = null
+    ElMessage.success('项目接口范围已保存')
+  }
+
   async function refreshHistory() {
     historyBusy.value = true
     try { history.value = await api('/runs'); connected.value = true }
@@ -106,21 +118,22 @@ export function useWorkspace() {
   }
 
   async function generate() {
-    if (!requirement.value.trim() || busy.value || !allowed.value.length) return
+    if (!requirement.value.trim() || busy.value || !scopedOperations.value.length) return
     failure.value = ''
     busy.value = 'planning'
     plan.value = null
     planInput.value = null
     trace.value = []
     log('已提交测试需求')
-    const input = { openApi: project.value.openApi, operationIds: [...scope.value], requirement: requirement.value.trim(),
+    const operationIds = scope.value.length ? [...scope.value] : scopedOperations.value.map(item => item.operationId)
+    const input = { openApi: project.value.openApi, operationIds, requirement: requirement.value.trim(),
       skill: skill.value, projectId: project.value.id }
     try {
       await stream('/stream', input, (event, data) => {
         if (event === 'stage') log(data.message)
         if (event === 'plan') {
           plan.value = data
-          planInput.value = { projectId: project.value.id, revision: project.value.revision,
+          planInput.value = { projectId: project.value.id, revision: project.value.revision, operationIds,
             targetBaseUrl: inspection.value.targetBaseUrl, projectName: project.value.name }
           log('规划完成 · ' + data.testCases.length + ' 个用例', 'success')
         }
@@ -146,6 +159,9 @@ export function useWorkspace() {
       ElMessage.warning('原项目文档已更新或不可用，请重新生成计划')
       return false
     }
+    const operationIds = Array.isArray(source.operationIds)
+      ? source.operationIds.filter(id => !Array.isArray(meta.operationIds) || meta.operationIds.includes(id))
+      : meta.operationIds
     const confirm = await ElMessageBox.confirm(
       '将在 ' + (meta.targetBaseUrl || '默认测试服务') + ' ' + (resumeId ? '恢复剩余用例。' : '发送计划中的测试请求。'),
       resumeId ? '恢复执行' : '确认执行', { type: 'warning', confirmButtonText: '执行', cancelButtonText: '取消' },
@@ -162,7 +178,7 @@ export function useWorkspace() {
     let count = 0
     try {
       await stream('/runs/stream', { openApi: source.openApi, plan: draft, targetBaseUrl: meta.targetBaseUrl,
-        resumeId: resumeId || null, maxSteps: maxSteps || null }, (event, data) => {
+        resumeId: resumeId || null, maxSteps: maxSteps || null, operationIds }, (event, data) => {
         if (event === 'stage') log(data.message)
         if (event !== 'checkpoint' && event !== 'done') return
         run.value = data
@@ -194,10 +210,11 @@ export function useWorkspace() {
 
   function canReplay(id) {
     const prior = runDrafts.value[id]
-    return Boolean(prior && projects.value.some(item => item.id === prior.projectId && item.revision === prior.revision))
+    const source = prior && projects.value.find(item => item.id === prior.projectId && item.revision === prior.revision)
+    return Boolean(source)
   }
 
   return { projects, project, projectId, inspection, inspectBusy, connected, history, historyBusy, run, plan, planInput,
-    trace, busy, failure, requirement, scope, skill, selectedCase, currentCase, allowed, status, runDrafts,
-    inspect, selectProject, storeProject, refreshHistory, generate, execute, openRun, canReplay }
+    trace, busy, failure, requirement, scope, skill, selectedCase, currentCase, allowed, scopedOperations, status, runDrafts,
+    inspect, selectProject, storeProject, saveProjectScope, refreshHistory, generate, execute, openRun, canReplay }
 }
